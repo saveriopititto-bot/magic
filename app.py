@@ -12,7 +12,7 @@ st.title("Prime mani – Affinity bianco-blu")
 
 CARTE = list(pm.MAGIE) + list(pm.TERRE)
 NOMI = list(pm.LISTE)
-PREDEFINITA = next((i for i, n in enumerate(NOMI) if n.startswith("19 terre")), 0)
+PREDEFINITA = next((n for n in NOMI if n.startswith("19 terre")), NOMI[0])
 BASE = {"Isola", "Pianura", "Palude", "Montagna", "Foresta",
         "Island", "Plains", "Swamp", "Mountain", "Forest"}
 
@@ -44,11 +44,37 @@ def voci(lista):
     return tuple(sorted((c, int(q)) for c, q in lista.items() if q > 0))
 
 
+stato = st.session_state
+stato.setdefault("salvate", {})     # liste modificate dall'utente, solo per questa sessione
+stato.setdefault("versione", 0)     # cambia per ripartire da una tabella senza modifiche
+stato.setdefault("caricamento", 0)  # cambia per togliere il file caricato
+stato.setdefault("base", PREDEFINITA)
+liste = {**pm.LISTE, **stato.salvate}
+
+
+def salva_lista(nuova):
+    nome = stato.nome_lista.strip()
+    if not nome:
+        stato.errore_nome = "Scrivi un nome per la lista."
+    elif nome in pm.LISTE or nome == "La tua lista":
+        stato.errore_nome = f"«{nome}» è un nome riservato: scegline un altro."
+    else:
+        stato.salvate[nome] = nuova
+        stato.base = nome
+        stato.versione += 1
+        stato.caricamento += 1
+        stato.nome_lista = ""
+
+
+def annulla_modifiche():
+    stato.versione += 1
+
+
 file = st.file_uploader(
-    "Carica un mazzo (.txt)", type="txt",
+    "Carica un mazzo (.txt)", type="txt", key=f"file_{stato.caricamento}",
     help="Una carta per riga, es. «4 Frogmite». Vanno bene i nomi inglesi e gli export "
          "di Arena, MTGO e Moxfield. La sideboard viene ignorata.")
-base = st.selectbox("Lista di partenza", NOMI, index=PREDEFINITA, disabled=file is not None)
+base = st.selectbox("Lista di partenza", list(liste), key="base", disabled=file is not None)
 if file:
     partenza, ignorate = pm.leggi_mazzo(decodifica(file.getvalue()))
     if not partenza:
@@ -57,24 +83,33 @@ if file:
     st.caption(f"Uso il mazzo caricato: {file.name}. Togli il file per tornare alle liste.")
     if ignorate:
         st.warning("Righe ignorate: " + ", ".join(ignorate))
-    chiave = f"editor_file_{file.file_id}"
+    chiave = f"editor_file_{file.file_id}_{stato.versione}"
 else:
-    partenza, chiave = pm.LISTE[base], f"editor_{base}"
-sconosciute = [c for c in partenza if c not in CARTE]
+    partenza, chiave = liste[base], f"editor_{base}_{stato.versione}"
+righe = CARTE + [c for c in partenza if c not in CARTE]
+
+modifica = st.expander("Modifica la lista di partenza")
+with modifica:
+    st.caption("Cambia le copie (0 = carta tolta) o scrivi una carta nuova nell'ultima riga.")
+    tabella = st.data_editor(
+        pd.DataFrame({"Carta": righe, "Copie": [partenza.get(c, 0) for c in righe]}),
+        column_config={
+            "Carta": st.column_config.TextColumn(required=True),
+            "Copie": st.column_config.NumberColumn(
+                min_value=0, max_value=60, step=1, required=True, default=1)},
+        num_rows="dynamic", hide_index=True, width="stretch", key=chiave,
+    )
+    st.button("Annulla le modifiche", on_click=annulla_modifiche)
+lista = Counter()
+for carta, q in zip(tabella["Carta"], tabella["Copie"]):
+    if pd.notna(carta) and carta.strip() and pd.notna(q) and q > 0:
+        lista[pm.NOMI_NOTI.get(carta.strip().casefold(), carta.strip())] += int(q)
+lista = dict(lista)
+sconosciute = [c for c in lista if c not in CARTE]
 if sconosciute:
     st.warning("Carte che il modello non conosce: " + ", ".join(sconosciute) + ". Puoi pescarle, "
                "ma nel consiglio sulla mano e nella simulazione non fanno nulla, "
                "nemmeno se sono terre.")
-righe = CARTE + sconosciute
-
-with st.expander("Modifica le carte"):
-    tabella = st.data_editor(
-        pd.DataFrame({"Carta": righe, "Copie": [partenza.get(c, 0) for c in righe]}),
-        column_config={"Copie": st.column_config.NumberColumn(
-            min_value=0, max_value=20, step=1, required=True)},
-        disabled=["Carta"], hide_index=True, width="stretch", key=chiave,
-    )
-lista = {c: int(q) for c, q in zip(tabella["Carta"], tabella["Copie"]) if q > 0}
 totale = sum(lista.values())
 terre = sum(q for c, q in lista.items() if c in pm.TERRE)
 st.caption(f"{totale} carte, di cui {terre} terre")
@@ -84,6 +119,17 @@ if troppe:
 if totale != 60:
     st.error("La lista deve avere esattamente 60 carte.")
     st.stop()
+
+with modifica:
+    st.text_input("Nome della lista modificata", key="nome_lista")
+    a, b = st.columns(2)
+    a.button("Salva tra le liste", width="stretch", on_click=salva_lista, args=(lista,))
+    b.download_button("Scarica .txt", "\n".join(f"{q} {c}" for c, q in lista.items()) + "\n",
+                      file_name="mazzo.txt", mime="text/plain", width="stretch")
+    if errore := stato.pop("errore_nome", None):
+        st.error(errore)
+    st.caption("Le liste salvate restano finché non chiudi o ricarichi la pagina. "
+               "Per conservarle, scarica il .txt e ricaricalo quando ti serve.")
 
 scheda_mano, scheda_sim = st.tabs(["Pesca una mano", "Confronta"])
 
@@ -123,14 +169,14 @@ with scheda_mano:
         st.write("**Pescate:** " + ", ".join(s.pescate))
 
 with scheda_sim:
-    altre = st.multiselect("Confronta la tua lista con", NOMI, default=["FOTO"])
+    altre = st.multiselect("Confronta la tua lista con", list(liste), default=["FOTO"], key="altre")
     n = st.select_slider("Partite per lista", [1000, 2000, 5000, 10000, 20000], value=5000)
     secondo = st.toggle("Gioco per secondo (pesco al turno 1)")
     if st.button("Simula", type="primary", width="stretch"):
         with st.spinner("Sto giocando le partite…"):
             risultati = {"La tua lista": calcola(voci(lista), n, secondo)}
             for nome in altre:
-                risultati[nome] = calcola(voci(pm.LISTE[nome]), n, secondo)
+                risultati[nome] = calcola(voci(liste[nome]), n, secondo)
         st.dataframe(pd.DataFrame(risultati).round(1), width="stretch")
     st.caption("Avversario fermo, senza bloccanti né rimozioni: i danni servono solo a "
                "confrontare le liste. Con poche partite, differenze di 1-2 punti sono rumore.")
