@@ -15,6 +15,7 @@ I danni servono a CONFRONTARE liste, non a prevedere partite vere.
 """
 import argparse
 import random
+import re
 from collections import Counter
 from math import comb, sqrt
 
@@ -84,6 +85,56 @@ LISTE = {
     "18 terre (+Roccaforte, -Reverse)": variante(TORNEO, {"Roccaforte": 1, "Reverse Engineer": -1}),
     "19 terre (+2 Roccaforte, -2 Reverse)": variante(TORNEO, {"Roccaforte": 2, "Reverse Engineer": -2}),
 }
+
+# nomi inglesi delle carte che qui sono in italiano
+INGLESE = {
+    "Somber Hoverguard": "Aerocustode Fosco",
+    "Etherium Sculptor": "Scultrice di Eterium",
+    "Cryogen Relic": "Reliquia Criogenica",
+    "Chromatic Star": "Stella Cromatica",
+    "Seat of the Synod": "Sede del Sinodo",
+    "Ancient Den": "Antro Antico",
+    "Razortide Bridge": "Ponte di Marelama",
+    "Darksteel Citadel": "Roccaforte",
+    "Island": "Isola",
+    "Plains": "Pianura",
+}
+NOMI_NOTI = {c.casefold(): c for c in [*MAGIE, *TERRE]}
+NOMI_NOTI.update({en.casefold(): it for en, it in INGLESE.items()})
+
+
+def leggi_mazzo(testo):
+    """Legge un mazzo in formato testo (Arena, MTGO, Moxfield...): "4 Carta" per riga.
+
+    Restituisce (lista, righe ignorate). La sideboard viene saltata: inizia con
+    un'intestazione "Sideboard", con "SB:", o con una riga vuota dopo almeno 60 carte.
+    Le carte che il modello non conosce restano nella lista con il loro nome.
+    """
+    lista, ignorate, side = Counter(), [], False
+    for riga in testo.splitlines():
+        riga = riga.strip()
+        if not riga:
+            side = side or sum(lista.values()) >= 60
+            continue
+        titolo = re.sub(r"\(\d+\)$", "", riga.strip("/#[]: ")).strip(" :").casefold()
+        if titolo in ("sideboard", "side", "maybeboard"):
+            side = True
+            continue
+        if titolo in ("deck", "mazzo", "main", "maindeck", "mainboard", "main deck"):
+            side = False
+            continue
+        if side or riga.startswith(("//", "#")) or riga.upper().startswith("SB:"):
+            continue
+        m = re.match(r"(\d+)\s*[xX]?\s+(.+)", riga)
+        copie, nome = (int(m[1]), m[2]) if m else (1, riga)
+        # via edizione, numero e foil: "Frogmite (MRD) 172 *F*"
+        nome = re.sub(r"\s+[(\[][A-Za-z0-9_]{2,6}[)\]].*$|\s+\*\w+\*$", "", nome).strip()
+        noto = NOMI_NOTI.get(nome.casefold())
+        if not m and not noto:
+            ignorate.append(riga)
+        elif copie:
+            lista[noto or nome] += copie
+    return dict(lista), ignorate
 
 
 class Partita:
