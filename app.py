@@ -2,6 +2,7 @@
 import random
 from collections import Counter
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -131,7 +132,63 @@ with modifica:
     st.caption("Le liste salvate restano finché non chiudi o ricarichi la pagina. "
                "Per conservarle, scarica il .txt e ricaricalo quando ti serve.")
 
-scheda_mano, scheda_sim = st.tabs(["Pesca una mano", "Confronta"])
+scheda_mano, scheda_graf, scheda_sim = st.tabs(["Pesca una mano", "Grafici", "Confronta"])
+
+# tipo: (colore su sfondo chiaro, colore su sfondo scuro)
+TIPI = {
+    "Terre": ("#257de0", "#338ced"),
+    "Creature": ("#f47230", "#e76624"),
+    "Altri artefatti": ("#00b894", "#00a888"),
+    "Altre magie": ("#f2a600", "#d28e05"),
+    "Non conosciute": ("#8a8a8a", "#8a8a8a"),
+}
+
+
+def tipo(carta):
+    if carta in pm.TERRE:
+        return "Terre"
+    if carta not in pm.MAGIE:
+        return "Non conosciute"
+    _, _, _, artefatto, forza = pm.MAGIE[carta]
+    return "Creature" if forza is not None else "Altri artefatti" if artefatto else "Altre magie"
+
+
+def grafico_curva(lista, scuro):
+    costi = Counter()
+    for c, q in lista.items():
+        if c in pm.MAGIE:
+            costi[pm.MAGIE[c][0] + len(pm.MAGIE[c][1])] += q
+    dati = pd.DataFrame([{"Costo": k, "Carte": costi[k]}
+                         for k in range(max(costi, default=0) + 1)])
+    base = alt.Chart(dati).encode(
+        x=alt.X("Costo:O", title="Costo di mana", axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("Carte:Q", title=None, axis=None),
+        tooltip=["Costo", "Carte"])
+    barre = base.mark_bar(size=24, cornerRadiusEnd=4, color=TIPI["Terre"][scuro])
+    numeri = base.mark_text(dy=-9, fontSize=13, color="#efefef" if scuro else "#191919").encode(
+        text="Carte:Q")
+    return (barre + numeri).properties(height=260)
+
+
+def grafico_torta(lista, scuro):
+    conta = Counter()
+    for c, q in lista.items():
+        conta[tipo(c)] += q
+    presenti = [t for t in TIPI if conta[t]]
+    dati = pd.DataFrame([{"Tipo": t, "Carte": conta[t], "ordine": i,
+                          "Quota": conta[t] / sum(conta.values())}
+                         for i, t in enumerate(presenti)])
+    base = alt.Chart(dati).encode(
+        theta=alt.Theta("Carte:Q", stack=True), order="ordine:Q",
+        tooltip=["Tipo", "Carte", alt.Tooltip("Quota:Q", format=".0%")])
+    fette = base.mark_arc(outerRadius=95, padAngle=0.02).encode(
+        color=alt.Color("Tipo:N", title=None, sort=presenti,
+                        scale=alt.Scale(domain=presenti,
+                                        range=[TIPI[t][scuro] for t in presenti]),
+                        legend=alt.Legend(orient="bottom", columns=2)))
+    numeri = base.mark_text(radius=112, fontSize=13,
+                            color="#efefef" if scuro else "#191919").encode(text="Carte:Q")
+    return (fette + numeri).properties(height=360)
 
 
 def nuova_mano(mulligan):
@@ -167,6 +224,17 @@ with scheda_mano:
         st.warning("Per il modello: mulligan")
     if s.pescate:
         st.write("**Pescate:** " + ", ".join(s.pescate))
+
+with scheda_graf:
+    scuro = st.context.theme.type == "dark"
+    st.subheader("Curva di mana")
+    if any(c in pm.MAGIE for c in lista):
+        st.altair_chart(grafico_curva(lista, scuro), width="stretch")
+    st.caption("Numero di carte per costo stampato, terre escluse. Con affinità e improvvisare "
+               "alcune carte costano meno in partita."
+               + (" Le carte che il modello non conosce non sono contate." if sconosciute else ""))
+    st.subheader("Composizione del mazzo")
+    st.altair_chart(grafico_torta(lista, scuro), width="stretch")
 
 with scheda_sim:
     altre = st.multiselect("Confronta la tua lista con", list(liste), default=["FOTO"], key="altre")
